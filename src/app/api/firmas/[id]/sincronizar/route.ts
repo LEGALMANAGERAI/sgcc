@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase";
 import { resolveCenterId } from "@/lib/server-utils";
 import { lmConfigured, lmGetSolicitud } from "@/lib/firma/lm-client";
+import { aplicarExclusionLocal } from "@/lib/firma/excluir-firmante";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -90,6 +91,15 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
     if (!match) continue;
 
+    // Quitado en LM ("Excluido"): marcarlo local y recalcular el total (idempotente).
+    if (estadoLm.includes("exclu")) {
+      if (match.lm_firmante_id !== lf.firmante_id) {
+        await supabaseAdmin.from("sgcc_firmantes").update({ lm_firmante_id: lf.firmante_id }).eq("id", match.id);
+      }
+      if (await aplicarExclusionLocal(id, match.id, { via: "sincronizacion_manual" })) firmantesActualizados++;
+      continue;
+    }
+
     const update: Record<string, any> = {};
     // Auto-corregir el lm_firmante_id si emparejamos por email o estaba desincronizado.
     if (matchPorEmail || match.lm_firmante_id !== lf.firmante_id) {
@@ -134,6 +144,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
     .eq("firma_documento_id", id)
     .eq("estado", "firmado");
   const completados = count ?? 0;
+  // Total sin excluidos (puede haber cambiado arriba).
+  const { count: totalVigentes } = await supabaseAdmin
+    .from("sgcc_firmantes")
+    .select("id", { count: "exact", head: true })
+    .eq("firma_documento_id", id)
+    .neq("estado", "excluido");
 
   // Actualizar el documento.
   // En LM una cancelación queda "Expirado" + cancelada:true; distinguirla de un vencimiento.
@@ -144,6 +160,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
   const docUpdate: Record<string, any> = {
     estado: nuevoEstadoDoc,
     firmantes_completados: completados,
+    ...(totalVigentes != null ? { total_firmantes: totalVigentes } : {}),
     updated_at: now,
   };
   if (nuevoEstadoDoc === "completado") {
@@ -154,7 +171,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
   }
   await supabaseAdmin.from("sgcc_firma_documentos").update(docUpdate).eq("id", id);
 
-  const total = documento.total_firmantes ?? firmantesLocales.length;
+  const total = totalVigentes ?? documento.total_firmantes ?? firmantesLocales.length;
   let message: string;
   if (nuevoEstadoDoc === "completado") {
     message = `Sincronizado con Legal Manager: documento completado (${completados}/${total} firmantes). El PDF firmado ya está disponible.`;

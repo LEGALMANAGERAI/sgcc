@@ -23,6 +23,7 @@ import type {
 } from "@/types/firma";
 import { FirmaDetailActions } from "./FirmaDetailActions";
 import { EditarContactoFirmante } from "./EditarContactoFirmante";
+import { QuitarFirmante } from "./QuitarFirmante";
 import { lmGetSolicitud, lmConfigured } from "@/lib/firma/lm-client";
 
 interface EntregaItem {
@@ -41,7 +42,7 @@ const ENTREGA_LABEL: Record<string, { label: string; error: boolean }> = {
   bounced: { label: "Rebotó", error: true },
   complained: { label: "Marcado como spam", error: true },
 };
-const FIRMANTE_FINAL = ["firmado", "rechazado", "cancelado", "expirado"];
+const FIRMANTE_FINAL = ["firmado", "rechazado", "cancelado", "expirado", "excluido"];
 const DOC_FINAL = ["completado", "cancelado", "rechazado", "expirado"];
 
 /* ─── Colores de estado ──────────────────────────────────────────────── */
@@ -66,10 +67,12 @@ const estadoFirmanteConfig: Record<FirmanteEstado, { label: string; bg: string; 
   rechazado: { label: "Rechazado", bg: "bg-red-100", text: "text-red-800" },
   expirado: { label: "Expirado", bg: "bg-gray-100", text: "text-gray-600" },
   cancelado: { label: "Cancelado", bg: "bg-gray-100", text: "text-gray-600" },
+  excluido: { label: "Excluido", bg: "bg-gray-100", text: "text-gray-500" },
 };
 
 const accionLabels: Record<string, string> = {
   cancelado: "Documento cancelado",
+  excluido: "Firmante quitado",
   otp_solicitado: "C\u00f3digo OTP solicitado",
   otp_verificado: "C\u00f3digo OTP verificado",
   firmado: "Documento firmado",
@@ -356,6 +359,9 @@ export default async function FirmaDetailPage({ params }: PageProps) {
                                 canalNotificacion={f.canal_notificacion}
                               />
                             )}
+                          {docEditable && f.lm_firmante_id && ["pendiente", "enviado", "visto"].includes(f.estado) && (
+                            <QuitarFirmante documentId={doc.id} firmanteId={f.id} nombre={f.nombre} />
+                          )}
                         </td>
                         <td className="px-3 py-3">
                           <span

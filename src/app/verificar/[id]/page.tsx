@@ -15,6 +15,7 @@ const estadoFirmanteConfig: Record<FirmanteEstado, { label: string; bg: string; 
   rechazado: { label: "Rechazado", bg: "bg-red-100", text: "text-red-800" },
   expirado: { label: "Expirado", bg: "bg-gray-100", text: "text-gray-600" },
   cancelado: { label: "Cancelado", bg: "bg-gray-100", text: "text-gray-600" },
+  excluido: { label: "Excluido", bg: "bg-gray-100", text: "text-gray-500" },
 };
 
 const estadoDocLabels: Record<string, { label: string; color: string }> = {
