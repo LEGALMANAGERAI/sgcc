@@ -206,6 +206,24 @@ export async function lmEditarFirmante(
 }
 
 /**
+ * DELETE /solicitudes/{id}/firmantes/{firmanteId} — quita un firmante que no ha
+ * firmado (queda "Excluido"). Si los demás ya firmaron, completada:true.
+ * 422 motivo inválido; 409 ya firmó/rechazó, solicitud no activa (vencida:
+ * reactivar primero), único firmante o firma en curso; 404 ajeno.
+ */
+export async function lmQuitarFirmante(
+  solicitudId: string,
+  lmFirmanteId: string,
+  motivo: string,
+): Promise<{ firmante_id: string; estado: string; completada: boolean }> {
+  const res = await lmFetch(`/solicitudes/${solicitudId}/firmantes/${lmFirmanteId}`, {
+    method: "DELETE",
+    body: JSON.stringify({ motivo }),
+  });
+  return lmJsonOk(res);
+}
+
+/**
  * POST /solicitudes/{id}/reactivar — nuevo plazo a una firma VENCIDA; conserva
  * las firmas hechas y reenvía a quienes faltan. 409 si no está vencida, si fue
  * cancelada o si alguien rechazó; 422 si dias_expiracion no está entre 1 y 90.

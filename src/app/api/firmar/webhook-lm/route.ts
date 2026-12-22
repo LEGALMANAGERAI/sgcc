@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
 import { lmVerificarWebhook } from "@/lib/firma/lm-client";
 import { notify } from "@/lib/notifications";
+import { aplicarExclusionLocal } from "@/lib/firma/excluir-firmante";
 
 /**
  * POST /api/firmar/webhook-lm
@@ -14,7 +15,8 @@ import { notify } from "@/lib/notifications";
  * Eventos: firmante.firmado | firmante.rechazado | solicitud.completada |
  * solicitud.expirada | solicitud.cancelada (un cancelado nunca pasa a completado) |
  * solicitud.reactivada (expirada con nuevo plazo; conserva firmas) |
- * solicitud.por_vencer (<24 h; audita y notifica al creador y al conciliador)
+ * solicitud.por_vencer (<24 h; audita y notifica al creador y al conciliador) |
+ * firmante.excluido (quitado antes de firmar; deja de contar en "x de y")
  */
 export async function POST(req: NextRequest) {
   // 1) Body crudo (NO parseado): necesario para verificar el HMAC.
@@ -108,6 +110,29 @@ export async function POST(req: NextRequest) {
         // No sobrescribir un documento ya completado o cancelado.
         if (!["completado", "cancelado"].includes(documento.estado)) {
           await supabaseAdmin.from("sgcc_firma_documentos").update({ estado: "rechazado" }).eq("id", docId);
+        }
+        break;
+      }
+
+      case "firmante.excluido": {
+        // Quitado en LM antes de firmar. Idempotente (la ruta local ya pudo
+        // marcarlo). Si con esto se completa, LM manda además solicitud.completada.
+        const lmFirmanteId = evento.firmante?.firmante_id;
+        if (lmFirmanteId) {
+          const { data: frm } = await supabaseAdmin
+            .from("sgcc_firmantes")
+            .select("id")
+            .eq("firma_documento_id", docId)
+            .eq("lm_firmante_id", lmFirmanteId)
+            .maybeSingle();
+          if (frm) {
+            await aplicarExclusionLocal(docId, frm.id, {
+              via: "webhook",
+              event: evento.event,
+              solicitud_id: evento.solicitud_id,
+              motivo: evento.motivo ?? null,
+            });
+          }
         }
         break;
       }

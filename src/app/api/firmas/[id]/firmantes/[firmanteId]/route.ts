@@ -3,7 +3,14 @@ import { randomUUID } from "crypto";
 import { auth } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase";
 import { resolveCenterId } from "@/lib/server-utils";
-import { lmConfigured, lmEditarFirmante, LmApiError, type LmCanal } from "@/lib/firma/lm-client";
+import {
+  lmConfigured,
+  lmEditarFirmante,
+  lmQuitarFirmante,
+  LmApiError,
+  type LmCanal,
+} from "@/lib/firma/lm-client";
+import { aplicarExclusionLocal } from "@/lib/firma/excluir-firmante";
 
 type Params = { params: Promise<{ id: string; firmanteId: string }> };
 
@@ -206,4 +213,90 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     reenvio: r.reenvio ?? null,
     reenvio_omitido: r.reenvio_omitido ?? null,
   });
+}
+
+const ESTADOS_QUITABLES = ["pendiente", "enviado", "visto"];
+
+/**
+ * DELETE /api/firmas/[id]/firmantes/[firmanteId]  body {motivo}
+ * Quita (excluye) en Legal Manager a un firmante que no ha firmado. Primero LM;
+ * si LM falla no se toca nada local. El mensaje de error de LM se devuelve tal cual.
+ */
+export async function DELETE(req: NextRequest, { params }: Params) {
+  const session = await auth();
+  if (!session) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+
+  const centerId = resolveCenterId(session);
+  if (!centerId) return NextResponse.json({ error: "Sin centro" }, { status: 400 });
+
+  const { id, firmanteId } = await params;
+  const userId = (session.user as any)?.id;
+
+  const raw = await req.json().catch(() => null);
+  const motivo = typeof raw?.motivo === "string" ? raw.motivo.trim() : "";
+  if (motivo.length < 5 || motivo.length > 500) {
+    return NextResponse.json({ error: "El motivo debe tener entre 5 y 500 caracteres" }, { status: 422 });
+  }
+
+  // Anti-IDOR: documento del centro y firmante dentro de ese documento.
+  const { data: documento } = await supabaseAdmin
+    .from("sgcc_firma_documentos")
+    .select("id, proveedor, lm_solicitud_id, estado")
+    .eq("id", id)
+    .eq("center_id", centerId)
+    .single();
+  if (!documento) return NextResponse.json({ error: "Documento no encontrado" }, { status: 404 });
+
+  const { data: firmante } = await supabaseAdmin
+    .from("sgcc_firmantes")
+    .select("id, nombre, estado, lm_firmante_id")
+    .eq("id", firmanteId)
+    .eq("firma_documento_id", id)
+    .single();
+  if (!firmante) return NextResponse.json({ error: "Firmante no encontrado" }, { status: 404 });
+
+  if (documento.proveedor !== "lm" || !documento.lm_solicitud_id || !firmante.lm_firmante_id) {
+    return NextResponse.json({ error: "Solo disponible para firmas de Legal Manager" }, { status: 400 });
+  }
+  if (!ESTADOS_QUITABLES.includes(firmante.estado)) {
+    return NextResponse.json({ error: `No se puede quitar un firmante en estado "${firmante.estado}"` }, { status: 409 });
+  }
+  if (!lmConfigured()) {
+    return NextResponse.json(
+      { error: "La firma con Legal Manager no está configurada (faltan credenciales del partner)." },
+      { status: 502 },
+    );
+  }
+
+  let r: Awaited<ReturnType<typeof lmQuitarFirmante>>;
+  try {
+    r = await lmQuitarFirmante(documento.lm_solicitud_id, firmante.lm_firmante_id, motivo);
+  } catch (err: any) {
+    if (err instanceof LmApiError && [404, 409, 422].includes(err.status)) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    console.error("Error quitando firmante en Legal Manager:", err?.message);
+    return NextResponse.json(
+      { error: `No se pudo quitar el firmante en Legal Manager: ${err?.message ?? "error desconocido"}` },
+      { status: 502 },
+    );
+  }
+
+  try {
+    await aplicarExclusionLocal(id, firmanteId, {
+      via: "operador",
+      motivo,
+      excluido_por: userId,
+      ip: req.headers.get("x-forwarded-for") || "unknown",
+      completada: r.completada,
+    });
+  } catch (e: any) {
+    console.error("Error excluyendo firmante local:", e?.message);
+    return NextResponse.json(
+      { error: "Se quitó en Legal Manager pero falló el guardado local. Use Sincronizar." },
+      { status: 500 },
+    );
+  }
+
+  return NextResponse.json({ ok: true, estado: "excluido", completada: r.completada });
 }
